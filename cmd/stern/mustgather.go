@@ -9,7 +9,6 @@ import (
 	"github.com/gmeghnag/omc/vars"
 
 	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/yaml"
 )
 
 // normalizeMustGatherRoot ensures vars.MustGatherRootPath points at the
@@ -47,7 +46,7 @@ func listPods(namespacePath string) ([]corev1.Pod, error) {
 	var pods []corev1.Pod
 	for _, object := range objects {
 		var pod corev1.Pod
-		if err := yaml.Unmarshal(object.Data, &pod); err != nil {
+		if err := object.Decode(&pod); err != nil {
 			return nil, fmt.Errorf("error unmarshaling %s: %w", object.Path, err)
 		}
 		pods = append(pods, pod)
