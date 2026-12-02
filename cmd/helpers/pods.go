@@ -17,6 +17,21 @@ import (
 type PodObject struct {
 	Path string
 	Data []byte
+	// isJSON records that Data is already JSON. Splitting the aggregated list
+	// into items converts the whole file from YAML to JSON once, so decoding an
+	// item through the YAML parser again would pay for that conversion twice.
+	isJSON bool
+}
+
+// Decode unmarshals the pod manifest into v, which is typically a *corev1.Pod
+// or an *unstructured.Unstructured. Prefer it over calling yaml.Unmarshal on
+// Data: items of the aggregated layout are already JSON and are decoded
+// directly, which keeps reading a large core/pods.yaml to a single YAML parse.
+func (o PodObject) Decode(v interface{}) error {
+	if o.isJSON {
+		return json.Unmarshal(o.Data, v)
+	}
+	return yaml.Unmarshal(o.Data, v)
 }
 
 // PodObjects returns the manifest of every pod captured for one namespace. It
@@ -33,7 +48,7 @@ type PodObject struct {
 // yields an empty slice and no error.
 //
 // Each Data value is a single pod, either YAML or JSON; decode it with
-// sigs.k8s.io/yaml into corev1.Pod or unstructured.Unstructured as needed.
+// PodObject.Decode into corev1.Pod or unstructured.Unstructured as needed.
 func PodObjects(namespacePath string) ([]PodObject, error) {
 	aggregated := filepath.Join(namespacePath, "core", "pods.yaml")
 	data, err := os.ReadFile(aggregated)
@@ -48,7 +63,7 @@ func PodObjects(namespacePath string) ([]PodObject, error) {
 		if len(list.Items) > 0 {
 			objects := make([]PodObject, 0, len(list.Items))
 			for _, item := range list.Items {
-				objects = append(objects, PodObject{Path: aggregated, Data: item})
+				objects = append(objects, PodObject{Path: aggregated, Data: item, isJSON: true})
 			}
 			return objects, nil
 		}

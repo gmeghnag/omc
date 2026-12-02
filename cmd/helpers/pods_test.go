@@ -1,8 +1,11 @@
 package helpers
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"sigs.k8s.io/yaml"
@@ -199,5 +202,131 @@ func TestPodExists(t *testing.T) {
 		if PodExists(nsPath, name) {
 			t.Errorf("did not expect to find pod %q", name)
 		}
+	}
+}
+
+// TestPodObject_Decode checks that Decode yields the same object as running
+// the manifest through the YAML parser, for the aggregated layout (whose items
+// are already JSON and skip that parser) and for a per-pod layout.
+func TestPodObject_Decode(t *testing.T) {
+	aggregated := `apiVersion: v1
+kind: List
+items:
+- apiVersion: v1
+  kind: Pod
+  metadata:
+    name: pod-a
+    labels: {app: demo, "on": "yes"}
+    annotations:
+      note: |
+        multi
+        line
+  spec:
+    containers:
+    - name: c
+      image: img
+      ports: [{containerPort: 8080}]
+      resources: {limits: {cpu: "2", memory: 1Gi}}
+  status: {phase: Running, startTime: "2026-01-02T03:04:05Z"}
+`
+	for _, tc := range []struct {
+		name     string
+		setup    func(nsPath string)
+		wantJSON bool
+	}{
+		{"aggregated", func(nsPath string) {
+			if err := os.MkdirAll(filepath.Join(nsPath, "core"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(nsPath, "core", "pods.yaml"), []byte(aggregated), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"nested", func(nsPath string) {
+			writePod(t, filepath.Join(nsPath, "pods", "pod-a", "pod-a.yaml"), "pod-a")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nsPath := t.TempDir()
+			tc.setup(nsPath)
+			objects, err := PodObjects(nsPath)
+			if err != nil {
+				t.Fatalf("PodObjects: %v", err)
+			}
+			if len(objects) != 1 {
+				t.Fatalf("expected 1 pod, got %d", len(objects))
+			}
+			o := objects[0]
+			if o.isJSON != tc.wantJSON {
+				t.Errorf("isJSON = %v, want %v", o.isJSON, tc.wantJSON)
+			}
+			var got, want map[string]interface{}
+			if err := o.Decode(&got); err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			if err := yaml.Unmarshal(o.Data, &want); err != nil {
+				t.Fatalf("yaml.Unmarshal: %v", err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("Decode differs from yaml.Unmarshal:\n got  %v\n want %v", got, want)
+			}
+			if name, _ := got["metadata"].(map[string]interface{})["name"].(string); name != "pod-a" {
+				t.Errorf("expected pod-a, got %q", name)
+			}
+		})
+	}
+}
+
+// TestPodObject_DecodeError checks that a malformed per-pod manifest still
+// surfaces as a decode error rather than an empty object.
+func TestPodObject_DecodeError(t *testing.T) {
+	o := PodObject{Path: "bad.yaml", Data: []byte("metadata: [unclosed")}
+	var pod map[string]interface{}
+	if err := o.Decode(&pod); err == nil {
+		t.Error("expected an error for malformed YAML")
+	}
+}
+
+// BenchmarkPodObjects_AggregatedDecode measures reading and decoding a large
+// aggregated core/pods.yaml: "decode" is what callers do, "yaml" is the
+// per-item YAML parse they did before Decode existed.
+func BenchmarkPodObjects_AggregatedDecode(b *testing.B) {
+	nsPath := b.TempDir()
+	var sb strings.Builder
+	sb.WriteString("apiVersion: v1\nkind: List\nitems:\n")
+	for i := 0; i < 500; i++ {
+		fmt.Fprintf(&sb, "- apiVersion: v1\n  kind: Pod\n  metadata:\n    name: pod-%d\n    namespace: demo\n    labels: {app: demo, tier: backend}\n", i)
+		sb.WriteString("  spec:\n    nodeName: node-1\n    containers:\n")
+		for c := 0; c < 3; c++ {
+			fmt.Fprintf(&sb, "    - name: c%d\n      image: registry.example/img:1.0\n      env:\n      - {name: A, value: \"1\"}\n      - {name: B, value: \"2\"}\n      resources: {limits: {cpu: \"1\", memory: 1Gi}}\n", c)
+		}
+		sb.WriteString("  status:\n    phase: Running\n    conditions:\n    - {type: Ready, status: \"True\"}\n    - {type: Initialized, status: \"True\"}\n")
+	}
+	if err := os.MkdirAll(filepath.Join(nsPath, "core"), 0o755); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nsPath, "core", "pods.yaml"), []byte(sb.String()), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	for _, mode := range []string{"decode", "yaml"} {
+		b.Run(mode, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				objects, err := PodObjects(nsPath)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for _, o := range objects {
+					var pod map[string]interface{}
+					if mode == "decode" {
+						err = o.Decode(&pod)
+					} else {
+						err = yaml.Unmarshal(o.Data, &pod)
+					}
+					if err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
 	}
 }

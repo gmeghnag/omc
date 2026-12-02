@@ -29,7 +29,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/klog/v2"
 	"k8s.io/kubectl/pkg/describe"
-	"sigs.k8s.io/yaml"
 )
 
 func describePod(currentContextPath string, defaultConfigNamespace string, args []string) {
@@ -47,7 +46,7 @@ func describePod(currentContextPath string, defaultConfigNamespace string, args 
 	}
 	for _, object := range objects {
 		var pod corev1.Pod
-		if err := yaml.Unmarshal(object.Data, &pod); err != nil {
+		if err := object.Decode(&pod); err != nil {
 			fmt.Fprintln(os.Stderr, "Error when trying to unmarshal file "+object.Path)
 			os.Exit(1)
 		}
