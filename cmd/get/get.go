@@ -814,9 +814,16 @@ func sortResources(list []unstructured.Unstructured, sortBy string) []unstructur
 		items[i].ok = true
 	}
 
-	slices.SortFunc(items, func(a, b sortItem) int {
-		if !a.ok || !b.ok {
+	// Stable, so objects with equal values keep the order they were read in.
+	slices.SortStableFunc(items, func(a, b sortItem) int {
+		// Like kubectl, objects without the field come first.
+		switch {
+		case !a.ok && !b.ok:
 			return 0
+		case !a.ok:
+			return -1
+		case !b.ok:
+			return 1
 		}
 		if c, ok := compareValues(a.value, b.value); ok {
 			return c
@@ -835,6 +842,13 @@ func sortResources(list []unstructured.Unstructured, sortBy string) []unstructur
 // value, and strings that both parse as resource quantities (e.g. "10Gi") by
 // amount. It returns false for anything else, which is compared as text.
 func compareValues(a, b interface{}) (int, bool) {
+	// Two integers are compared as integers: above 2^53 a float64 cannot tell
+	// neighbouring values apart.
+	if ai, ok := a.(int64); ok {
+		if bi, ok := b.(int64); ok {
+			return cmp.Compare(ai, bi), true
+		}
+	}
 	if af, ok := toFloat(a); ok {
 		if bf, ok := toFloat(b); ok {
 			return cmp.Compare(af, bf), true

@@ -94,3 +94,62 @@ func TestSortResources_StringField(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+// pendingPod builds a Pod that has no containerStatuses yet, as a Pending pod
+// in a must-gather does.
+func pendingPod(name string) unstructured.Unstructured {
+	return unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata":   map[string]interface{}{"name": name},
+		"status":     map[string]interface{}{"phase": "Pending"},
+	}}
+}
+
+// TestSortResources_MissingFieldSortsFirst: kubectl puts objects that lack the
+// sort field first and sorts the rest. A Pending pod has no containerStatuses,
+// so "--sort-by=.status.containerStatuses[0].restartCount" hits this case.
+func TestSortResources_MissingFieldSortsFirst(t *testing.T) {
+	list := []unstructured.Unstructured{
+		podWithRestarts("restart-5", 5),
+		pendingPod("pending"),
+		podWithRestarts("restart-1", 1),
+		podWithRestarts("restart-3", 3),
+	}
+	const field = ".status.containerStatuses[0].restartCount"
+	want := []string{"pending", "restart-1", "restart-3", "restart-5"}
+	if got := objectNames(sortResources(list, field)); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// TestSortResources_MissingFieldKeepsInputOrder: objects without the field, and
+// objects with equal values, keep the order they were read in.
+func TestSortResources_MissingFieldKeepsInputOrder(t *testing.T) {
+	list := []unstructured.Unstructured{
+		podWithRestarts("restart-2", 2),
+		pendingPod("pending-b"),
+		podWithRestarts("restart-1-b", 1),
+		pendingPod("pending-a"),
+		podWithRestarts("restart-1-a", 1),
+	}
+	got := objectNames(sortResources(list, ".status.containerStatuses[0].restartCount"))
+	want := []string{"pending-b", "pending-a", "restart-1-b", "restart-1-a", "restart-2"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// TestSortResources_LargeIntegers: integers above 2^53 do not fit a float64
+// exactly, so they must be compared as integers.
+func TestSortResources_LargeIntegers(t *testing.T) {
+	list := []unstructured.Unstructured{
+		podWithRestarts("big-plus-1", 1<<53+1),
+		podWithRestarts("big", 1<<53),
+	}
+	const field = ".status.containerStatuses[0].restartCount"
+	want := []string{"big", "big-plus-1"}
+	if got := objectNames(sortResources(list, field)); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
