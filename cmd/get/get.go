@@ -320,7 +320,7 @@ func (s *state) readNamespacedItems(rootPath, namespace, resourceNamePlural, res
 		items := make([]unstructured.Unstructured, 0, len(objects))
 		for _, object := range objects {
 			var podItem unstructured.Unstructured
-			if err := yaml.Unmarshal(object.Data, &podItem); err != nil {
+			if err := object.Decode(&podItem); err != nil {
 				return nil, fmt.Errorf("error unmarshaling %s: %w", object.Path, err)
 			}
 			if podItem.Object != nil {

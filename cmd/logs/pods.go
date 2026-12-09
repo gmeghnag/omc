@@ -23,7 +23,6 @@ import (
 	"github.com/gmeghnag/omc/cmd/helpers"
 
 	v1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/yaml"
 )
 
 func findLogDir(namespacePath, podName, containerName string) string {
@@ -52,7 +51,7 @@ func logsPods(stdout io.Writer, currentContextPath string, defaultConfigNamespac
 	}
 	for _, object := range objects {
 		var pod v1.Pod
-		if err := yaml.Unmarshal(object.Data, &pod); err != nil {
+		if err := object.Decode(&pod); err != nil {
 			return fmt.Errorf("error unmarshaling %s: %w", object.Path, err)
 		}
 		_Items.Items = append(_Items.Items, pod)
